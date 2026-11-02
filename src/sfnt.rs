@@ -30,7 +30,7 @@ const MAGIC: u32 = 0xB1B0_AFBA;
 pub(crate) fn tables(glyphs: &[Glyph], name: &[u8]) -> Vec<Table> {
     let metrics = Metrics::of(glyphs);
     vec![
-        Table::new(*b"OS/2", os2(glyphs, &metrics)),
+        Table::new(*b"OS/2", os2(&metrics)),
         Table::new(*b"CFF ", crate::cff::build(glyphs, name)),
         Table::new(*b"cmap", cmap(glyphs)),
         Table::new(*b"head", head(&metrics)),
@@ -150,10 +150,10 @@ impl Metrics {
             metrics.lsb_min = metrics.lsb_min.min(x_min);
             metrics.rsb_min = metrics.rsb_min.min(advance - x_max);
             metrics.extent_max = metrics.extent_max.max(x_max);
-            if let Some(code) = glyph.code {
-                let code = clamp_u16(code);
-                metrics.first = metrics.first.min(code);
-                metrics.last = metrics.last.max(code);
+            for unicode in &glyph.unicodes {
+                let unicode = clamp_u16(*unicode);
+                metrics.first = metrics.first.min(unicode);
+                metrics.last = metrics.last.max(unicode);
             }
         }
         metrics
@@ -271,14 +271,14 @@ fn post() -> Vec<u8> {
 
 /// `cmap`, format 4: the characters, in runs of one delta.
 fn cmap(glyphs: &[Glyph]) -> Vec<u8> {
-    let mut pairs: Vec<(u16, u16)> = glyphs
-        .iter()
-        .enumerate()
-        .filter_map(|(gid, glyph)| {
-            let code = glyph.code?;
-            u16::try_from(code).ok().map(|code| (code, gid as u16))
-        })
-        .collect();
+    let mut pairs: Vec<(u16, u16)> = Vec::new();
+    for (gid, glyph) in glyphs.iter().enumerate() {
+        for unicode in &glyph.unicodes {
+            if let Ok(unicode) = u16::try_from(*unicode) {
+                pairs.push((unicode, gid as u16));
+            }
+        }
+    }
     pairs.sort_unstable();
 
     let mut runs: Vec<(u16, u16, i16)> = Vec::new();
@@ -328,7 +328,7 @@ fn cmap(glyphs: &[Glyph]) -> Vec<u8> {
 }
 
 /// `OS/2`, version 4: the weights, the licence bits and the vertical metrics.
-fn os2(glyphs: &[Glyph], metrics: &Metrics) -> Vec<u8> {
+fn os2(metrics: &Metrics) -> Vec<u8> {
     let mut out = Out::new();
     out.u16(4);
     out.i16(0);
@@ -366,13 +366,7 @@ fn os2(glyphs: &[Glyph], metrics: &Metrics) -> Vec<u8> {
     out.i16(0);
     out.i16(0);
     out.u16(0);
-    out.u16(
-        u16::from(
-            glyphs
-                .iter()
-                .any(|glyph| glyph.code == Some(u32::from(b' '))),
-        ) * 32,
-    );
+    out.u16(32);
     out.u16(1);
     out.done()
 }

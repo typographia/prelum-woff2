@@ -6,7 +6,18 @@
 //! decompressed and compared with the tables it was made of.
 
 use prelum_type1::Type1;
-use prelum_woff2::{allows, open_type, subset};
+use prelum_woff2::{allows, open_type, subset, Char};
+
+/// The characters of some codes: for ASCII the two numbers are the same.
+fn chars(codes: &[u32]) -> Vec<Char> {
+    codes
+        .iter()
+        .map(|code| Char {
+            code: *code,
+            unicode: *code,
+        })
+        .collect()
+}
 
 fn cmr10() -> Option<Vec<u8>> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -308,7 +319,7 @@ fn decompress(data: &[u8]) -> Vec<u8> {
 #[test]
 fn rule_success_the_subset_is_an_open_type_program() {
     let Some(font) = font() else { return };
-    let sfnt = open_type(&font, b"cmr10", &[0x41, 0x42]).expect("builds");
+    let sfnt = open_type(&font, b"cmr10", &chars(&[0x41, 0x42])).expect("builds");
     assert_eq!(&sfnt[..4], b"OTTO");
     let entries = directory(&sfnt);
     assert_eq!(
@@ -328,14 +339,14 @@ fn rule_success_the_subset_is_an_open_type_program() {
 #[test]
 fn the_file_sums_to_the_magic() {
     let Some(font) = font() else { return };
-    let sfnt = open_type(&font, b"cmr10", &[0x41]).expect("builds");
+    let sfnt = open_type(&font, b"cmr10", &chars(&[0x41])).expect("builds");
     assert_eq!(checksum(&sfnt), 0xB1B0_AFBA);
 }
 
 #[test]
 fn rule_success_a_glyph_keeps_its_outline() {
     let Some(font) = font() else { return };
-    let sfnt = open_type(&font, b"cmr10", &[0x41]).expect("builds");
+    let sfnt = open_type(&font, b"cmr10", &chars(&[0x41])).expect("builds");
     let gid = usize::from(gid_of(&sfnt, 0x41).expect("A is mapped"));
     let (points, width) = decode(charstrings(table(&sfnt, b"CFF "))[gid]);
 
@@ -359,9 +370,25 @@ fn rule_success_a_glyph_keeps_its_outline() {
 }
 
 #[test]
+fn a_ligature_maps_to_its_character() {
+    // Code 12 is not a character; U+FB01 is.  The cmap maps the character, so
+    // a page that sets `fi` asks the font for the ligature by its own name.
+    let Some(font) = font() else { return };
+    let chars = [Char {
+        code: 0x0C,
+        unicode: 0xFB01,
+    }];
+    let sfnt = open_type(&font, b"cmr10", &chars).expect("builds");
+    let gid = gid_of(&sfnt, 0xFB01).expect("the ligature is mapped");
+    assert_eq!(gid_of(&sfnt, 0x0C), None, "the code is not a character");
+    let outline = font.outline_units(0x0C).expect("draws").expect("has fi");
+    assert_eq!(i32::from(metrics(&sfnt, usize::from(gid)).0), outline.width);
+}
+
+#[test]
 fn rule_success_the_advance_is_the_glyphs_width() {
     let Some(font) = font() else { return };
-    let sfnt = open_type(&font, b"cmr10", &[0x41]).expect("builds");
+    let sfnt = open_type(&font, b"cmr10", &chars(&[0x41])).expect("builds");
     let gid = usize::from(gid_of(&sfnt, 0x41).expect("A is mapped"));
     let outline = font.outline_units(0x41).expect("draws").expect("has A");
     let x_min = outline
@@ -382,7 +409,7 @@ fn rule_success_the_advance_is_the_glyphs_width() {
 #[test]
 fn rule_success_a_character_maps_to_its_glyph() {
     let Some(font) = font() else { return };
-    let sfnt = open_type(&font, b"cmr10", &[0x41, 0x42]).expect("builds");
+    let sfnt = open_type(&font, b"cmr10", &chars(&[0x41, 0x42])).expect("builds");
     for code in [0x41u16, 0x42] {
         let gid = gid_of(&sfnt, code).expect("the code is mapped");
         let (advance, _) = metrics(&sfnt, usize::from(gid));
@@ -402,7 +429,7 @@ fn rule_success_a_character_maps_to_its_glyph() {
 #[test]
 fn rule_success_only_the_used_glyphs_are_embedded() {
     let Some(font) = font() else { return };
-    let sfnt = open_type(&font, b"cmr10", &[0x41, 0x42, 0x41, 0x41]).expect("builds");
+    let sfnt = open_type(&font, b"cmr10", &chars(&[0x41, 0x42, 0x41, 0x41])).expect("builds");
     assert_eq!(num_glyphs(&sfnt), 3, ".notdef, A and B");
     assert_eq!(charstrings(table(&sfnt, b"CFF ")).len(), 3);
 }
@@ -410,9 +437,9 @@ fn rule_success_only_the_used_glyphs_are_embedded() {
 #[test]
 fn rule_success_the_body_is_one_brotli_stream() {
     let Some(font) = font() else { return };
-    let codes = [0x41, 0x42];
-    let sfnt = open_type(&font, b"cmr10", &codes).expect("builds");
-    let woff2 = subset(&font, b"cmr10", &codes).expect("compresses");
+    let chars = chars(&[0x41, 0x42]);
+    let sfnt = open_type(&font, b"cmr10", &chars).expect("builds");
+    let woff2 = subset(&font, b"cmr10", &chars).expect("compresses");
 
     assert_eq!(&woff2[..4], b"wOF2");
     assert_eq!(&woff2[4..8], b"OTTO");
@@ -439,7 +466,7 @@ fn rule_success_the_body_is_one_brotli_stream() {
 fn rule_success_a_restricted_font_is_not_embedded() {
     let Some(program) = cmr10() else { return };
     let font = Type1::parse(&program).expect("parses");
-    let sfnt = open_type(&font, b"cmr10", &[0x41]).expect("builds");
+    let sfnt = open_type(&font, b"cmr10", &chars(&[0x41])).expect("builds");
     assert!(allows(&sfnt), "a font this crate builds is unrestricted");
     assert!(allows(&program), "a Type1 program has no OS/2 to read");
 

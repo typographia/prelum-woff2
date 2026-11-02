@@ -64,12 +64,25 @@ impl From<prelum_type1::Error> for Error {
     }
 }
 
+/// One character of a subset: the code the page sets, and what it stands for.
+///
+/// The two are not the same number, and the difference is the point: a code is
+/// a slot in the font's encoding, and the character is what a reader sees.
+/// Code 12 is the `fi` ligature, whose character is U+FB01.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Char {
+    /// The font code the page sets.
+    pub code: u32,
+    /// The character it stands for.
+    pub unicode: u32,
+}
+
 /// One glyph of a subset.
 pub(crate) struct Glyph {
     /// The glyph name, which is the charset's string.
     pub name: Box<[u8]>,
-    /// The code the glyph is reached by, or `None` for `.notdef`.
-    pub code: Option<u32>,
+    /// The characters that reach it; more than one when two codes name it.
+    pub unicodes: Vec<u32>,
     /// The outline in the em's units.
     pub path: Path,
 }
@@ -111,9 +124,10 @@ fn fs_type(program: &[u8]) -> Option<u16> {
     None
 }
 
-/// A subset of a font program as WOFF2: `.notdef` and the codes asked for.
+/// A subset of a font program as WOFF2: `.notdef` and the characters asked
+/// for.
 ///
-/// The codes are the ones the document set.  A code the program does not
+/// The characters are the ones the page sets.  A code the program does not
 /// encode is an error, not a gap: the page would draw a character the font
 /// has no shape for, at a width the layout chose for a shape it does.
 ///
@@ -121,8 +135,8 @@ fn fs_type(program: &[u8]) -> Option<u16> {
 ///
 /// Fails when a code has no glyph, when a charstring uses an operator the
 /// interpreter does not implement, or when the tables do not compress.
-pub fn subset(font: &Type1, name: &[u8], codes: &[u32]) -> Result<Vec<u8>, Error> {
-    let (tables, sfnt) = program(font, name, codes)?;
+pub fn subset(font: &Type1, name: &[u8], chars: &[Char]) -> Result<Vec<u8>, Error> {
+    let (tables, sfnt) = program(font, name, chars)?;
     woff2::compress(&tables, sfnt.len())
 }
 
@@ -134,41 +148,50 @@ pub fn subset(font: &Type1, name: &[u8], codes: &[u32]) -> Result<Vec<u8>, Error
 ///
 /// Fails when a code has no glyph or when a charstring uses an operator the
 /// interpreter does not implement.
-pub fn open_type(font: &Type1, name: &[u8], codes: &[u32]) -> Result<Vec<u8>, Error> {
-    Ok(program(font, name, codes)?.1)
+pub fn open_type(font: &Type1, name: &[u8], chars: &[Char]) -> Result<Vec<u8>, Error> {
+    Ok(program(font, name, chars)?.1)
 }
 
 /// The tables and the file they make, the tables left in directory order.
-fn program(font: &Type1, name: &[u8], codes: &[u32]) -> Result<(Vec<sfnt::Table>, Vec<u8>), Error> {
-    let glyphs = collect(font, codes)?;
+fn program(
+    font: &Type1,
+    name: &[u8],
+    chars: &[Char],
+) -> Result<(Vec<sfnt::Table>, Vec<u8>), Error> {
+    let glyphs = collect(font, chars)?;
     let mut tables = sfnt::tables(&glyphs, name);
     let file = sfnt::build(&mut tables);
     Ok((tables, file))
 }
 
-/// `.notdef` and one glyph per distinct name among the codes.
-fn collect(font: &Type1, codes: &[u32]) -> Result<Vec<Glyph>, Error> {
+/// `.notdef` and one glyph per distinct name among the characters.
+fn collect(font: &Type1, chars: &[Char]) -> Result<Vec<Glyph>, Error> {
     let mut glyphs = vec![Glyph {
         name: Box::from(&b".notdef"[..]),
-        code: None,
+        unicodes: Vec::new(),
         path: Path::default(),
     }];
-    let mut ordered = codes.to_vec();
-    ordered.sort_unstable();
-    ordered.dedup();
+    let mut ordered = chars.to_vec();
+    ordered.sort_unstable_by_key(|ch| ch.code);
+    ordered.dedup_by_key(|ch| ch.code);
     let mut taken: Vec<&[u8]> = Vec::new();
-    for code in ordered {
+    for ch in ordered {
+        let code = ch.code;
         let Some(name) = font.glyph_name(code) else {
             return Err(Error::NoGlyph { code });
         };
-        if taken.contains(&name) {
+        if let Some(index) = taken.iter().position(|known| *known == name) {
+            let glyph = &mut glyphs[index + 1];
+            if !glyph.unicodes.contains(&ch.unicode) {
+                glyph.unicodes.push(ch.unicode);
+            }
             continue;
         }
         taken.push(name);
         let outline = font.outline_units(code)?.ok_or(Error::NoGlyph { code })?;
         glyphs.push(Glyph {
             name: name.into(),
-            code: Some(code),
+            unicodes: vec![ch.unicode],
             path: outline.at(EM, font.units_per_em()),
         });
     }
