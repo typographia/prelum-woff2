@@ -9,7 +9,7 @@ rust-version = "1.80"
 
 [dependencies]
 brotli = "9"
-prelum-type1 = { git = "https://github.com/typographia/prelum-type1.git", rev = "27f21b3dd644353069df840a6a47c630c92e1aa6"  }
+prelum-type1 = { git = "https://github.com/typographia/prelum-type1.git", rev = "90ec38587701cad68bae7910882840913bda1d99"  }
 
 [dev-dependencies]
 brotli = "9"
