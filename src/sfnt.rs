@@ -269,18 +269,53 @@ fn post() -> Vec<u8> {
     out.done()
 }
 
-/// `cmap`, format 4: the characters, in runs of one delta.
+/// `cmap`, format 4 for the BMP and format 12 when a character needs it.
 fn cmap(glyphs: &[Glyph]) -> Vec<u8> {
-    let mut pairs: Vec<(u16, u16)> = Vec::new();
+    let mut pairs: Vec<(u32, u16)> = Vec::new();
     for (gid, glyph) in glyphs.iter().enumerate() {
-        for unicode in &glyph.unicodes {
-            if let Ok(unicode) = u16::try_from(*unicode) {
-                pairs.push((unicode, gid as u16));
+        let gid = u16::try_from(gid).unwrap_or(u16::MAX);
+        for &unicode in &glyph.unicodes {
+            if char::from_u32(unicode).is_some() {
+                pairs.push((unicode, gid));
             }
         }
     }
     pairs.sort_unstable();
+    pairs.dedup_by_key(|(code, _)| *code);
 
+    let format4 = cmap_format4(
+        pairs
+            .iter()
+            .filter(|(code, _)| *code < 0xFFFF)
+            .map(|(code, gid)| (u16::try_from(*code).expect("BMP code"), *gid)),
+    );
+    let wide = pairs.iter().any(|(code, _)| *code >= 0xFFFF);
+    let format12 = wide.then(|| cmap_format12(&pairs));
+
+    let mut out = Out::new();
+    out.u16(0);
+    if let Some(format12) = format12 {
+        out.u16(2);
+        out.u16(3);
+        out.u16(1);
+        out.u32(20);
+        out.u16(3);
+        out.u16(10);
+        out.u32(20 + u32::try_from(format4.len()).expect("cmap format 4 length"));
+        out.bytes(&format4);
+        out.bytes(&format12);
+    } else {
+        out.u16(1);
+        out.u16(3);
+        out.u16(1);
+        out.u32(12);
+        out.bytes(&format4);
+    }
+    out.done()
+}
+
+/// A format 4 subtable: the BMP characters, in runs of one delta.
+fn cmap_format4(pairs: impl Iterator<Item = (u16, u16)>) -> Vec<u8> {
     let mut runs: Vec<(u16, u16, i16)> = Vec::new();
     for (code, gid) in pairs {
         let delta = gid.wrapping_sub(code) as i16;
@@ -315,16 +350,37 @@ fn cmap(glyphs: &[Glyph]) -> Vec<u8> {
     for _ in &runs {
         table.u16(0);
     }
-    let format4 = table.done();
+    table.done()
+}
 
-    let mut out = Out::new();
-    out.u16(0);
-    out.u16(1);
-    out.u16(3);
-    out.u16(1);
-    out.u32(12);
-    out.bytes(&format4);
-    out.done()
+/// A format 12 subtable: all characters, grouped where glyph ids run
+/// consecutively after the character codes.
+fn cmap_format12(pairs: &[(u32, u16)]) -> Vec<u8> {
+    let mut groups: Vec<(u32, u32, u32)> = Vec::new();
+    for &(code, gid) in pairs {
+        let gid = u32::from(gid);
+        match groups.last_mut() {
+            Some((start, end, start_gid))
+                if *end + 1 == code && *start_gid + (code - *start) == gid =>
+            {
+                *end = code;
+            }
+            _ => groups.push((code, code, gid)),
+        }
+    }
+    let length = 16 + 12 * groups.len();
+    let mut table = Out::new();
+    table.u16(12);
+    table.u16(0);
+    table.u32(u32::try_from(length).expect("cmap format 12 length"));
+    table.u32(0);
+    table.u32(u32::try_from(groups.len()).expect("cmap group count"));
+    for (start, end, gid) in groups {
+        table.u32(start);
+        table.u32(end);
+        table.u32(gid);
+    }
+    table.done()
 }
 
 /// `OS/2`, version 4: the weights, the licence bits and the vertical metrics.

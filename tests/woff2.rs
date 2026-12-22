@@ -489,3 +489,83 @@ fn rule_success_a_subset_is_deterministic_and_order_independent() {
     assert_eq!(one, two);
     assert_eq!(one, again);
 }
+
+fn gid_of_format12(cmap: &[u8], code: u32) -> Option<u16> {
+    let count = usize::from(u16_at(cmap, 2));
+    for index in 0..count {
+        let record = 4 + 8 * index;
+        if u16_at(cmap, record) == 3 && u16_at(cmap, record + 2) == 10 {
+            let at = u32_at(cmap, record + 4) as usize;
+            let sub = &cmap[at..];
+            assert_eq!(u16_at(sub, 0), 12);
+            let groups = u32_at(sub, 12) as usize;
+            for group in 0..groups {
+                let entry = 16 + 12 * group;
+                let start = u32_at(sub, entry);
+                let end = u32_at(sub, entry + 4);
+                if (start..=end).contains(&code) {
+                    let glyph = u32_at(sub, entry + 8) + (code - start);
+                    return u16::try_from(glyph).ok();
+                }
+            }
+            return None;
+        }
+    }
+    None
+}
+
+#[test]
+fn a_non_bmp_character_is_in_a_format_12_cmap() {
+    let Some(font) = font() else { return };
+    let chars = [
+        Char {
+            code: 0x41,
+            unicode: 0x41,
+        },
+        Char {
+            code: 0x42,
+            unicode: 0x1F600,
+        },
+    ];
+    let sfnt = open_type(&font, b"cmr10", &chars).expect("builds");
+    let cmap = table(&sfnt, b"cmap");
+    assert_eq!(u16_at(cmap, 2), 2, "BMP and full-repertoire subtables");
+    assert_eq!(gid_of(&sfnt, 0x41), Some(1));
+    assert_eq!(gid_of_format12(cmap, 0x41), Some(1));
+    assert_eq!(gid_of_format12(cmap, 0x1F600), Some(2));
+    assert_eq!(gid_of_format12(cmap, 0x1F601), None);
+
+    let woff2 = subset(&font, b"cmr10", &chars).expect("compresses");
+    let (entries, body_at) = woff2_directory(&woff2);
+    assert_eq!(entries.len(), directory(&sfnt).len());
+    let body = decompress(&woff2[body_at..]);
+    assert_eq!(
+        body.len(),
+        entries.iter().map(|(_, len)| *len as usize).sum::<usize>()
+    );
+}
+
+#[test]
+fn a_subset_is_order_independent_when_a_code_has_unicode_aliases() {
+    let Some(font) = font() else { return };
+    let first = [
+        Char {
+            code: 0x41,
+            unicode: 0x41,
+        },
+        Char {
+            code: 0x41,
+            unicode: 0x0391,
+        },
+    ];
+    let second = [first[1], first[0]];
+    let one = subset(&font, b"cmr10", &first).expect("compresses");
+    let two = subset(&font, b"cmr10", &second).expect("compresses");
+    assert_eq!(one, two);
+
+    let sfnt = open_type(&font, b"cmr10", &first).expect("builds");
+    let cmap = table(&sfnt, b"cmap");
+    assert_eq!(gid_of(&sfnt, 0x41), Some(1));
+    assert_eq!(gid_of(&sfnt, 0x0391), Some(1), "the alias maps too");
+    assert_eq!(gid_of_format12(cmap, 0x41), None, "BMP only needs format 4");
+}

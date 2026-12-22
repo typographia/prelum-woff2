@@ -118,7 +118,11 @@ fn fs_type(program: &[u8]) -> Option<u16> {
         let entry = program.get(at..at + 16)?;
         if entry.get(..4)? == b"OS/2" {
             let offset = u32::from_be_bytes(entry.get(8..12)?.try_into().ok()?) as usize;
-            let table = program.get(offset..offset + 10)?;
+            let length = u32::from_be_bytes(entry.get(12..16)?.try_into().ok()?) as usize;
+            if length < 10 {
+                return None;
+            }
+            let table = program.get(offset..offset.checked_add(length)?)?;
             return Some(u16::from_be_bytes(table.get(8..10)?.try_into().ok()?));
         }
     }
@@ -173,8 +177,7 @@ fn collect(font: &Type1, chars: &[Char]) -> Result<Vec<Glyph>, Error> {
         path: Path::default(),
     }];
     let mut ordered = chars.to_vec();
-    ordered.sort_unstable_by_key(|ch| ch.code);
-    ordered.dedup_by_key(|ch| ch.code);
+    ordered.sort_unstable_by_key(|ch| (ch.code, ch.unicode));
     let mut taken: BTreeMap<&[u8], usize> = BTreeMap::new();
     for ch in ordered {
         let code = ch.code;
