@@ -479,3 +479,13 @@ fn rule_success_a_restricted_font_is_not_embedded() {
     restricted[os2 + 8..os2 + 10].copy_from_slice(&2u16.to_be_bytes());
     assert!(!allows(&restricted), "fsType bit 1 forbids embedding");
 }
+
+#[test]
+fn rule_success_a_subset_is_deterministic_and_order_independent() {
+    let Some(font) = font() else { return };
+    let one = subset(&font, b"cmr10", &chars(&[0x41, 0x42, 0x41])).expect("compresses");
+    let two = subset(&font, b"cmr10", &chars(&[0x42, 0x41])).expect("compresses");
+    let again = subset(&font, b"cmr10", &chars(&[0x41, 0x42])).expect("compresses");
+    assert_eq!(one, two);
+    assert_eq!(one, again);
+}

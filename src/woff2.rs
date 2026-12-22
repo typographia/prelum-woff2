@@ -30,7 +30,8 @@ const OTTO: u32 = 0x4F54_544F;
 /// Compress the tables, in the order they are given.
 pub(crate) fn compress(tables: &[Table], sfnt_size: usize) -> Result<Vec<u8>, Error> {
     let mut directory = Vec::new();
-    let mut body = Vec::new();
+    let body_length: usize = tables.iter().map(|table| table.data.len()).sum();
+    let mut body = Vec::with_capacity(body_length);
     for table in tables {
         match KNOWN.iter().position(|tag| *tag == &table.tag) {
             Some(index) => directory.push(index as u8),

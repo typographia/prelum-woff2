@@ -23,6 +23,7 @@ mod sfnt;
 mod woff2;
 
 use core::fmt;
+use std::collections::BTreeMap;
 
 use prelum_type1::{Path, Type1};
 
@@ -174,26 +175,27 @@ fn collect(font: &Type1, chars: &[Char]) -> Result<Vec<Glyph>, Error> {
     let mut ordered = chars.to_vec();
     ordered.sort_unstable_by_key(|ch| ch.code);
     ordered.dedup_by_key(|ch| ch.code);
-    let mut taken: Vec<&[u8]> = Vec::new();
+    let mut taken: BTreeMap<&[u8], usize> = BTreeMap::new();
     for ch in ordered {
         let code = ch.code;
         let Some(name) = font.glyph_name(code) else {
             return Err(Error::NoGlyph { code });
         };
-        if let Some(index) = taken.iter().position(|known| *known == name) {
-            let glyph = &mut glyphs[index + 1];
+        if let Some(&index) = taken.get(&name) {
+            let glyph = &mut glyphs[index];
             if !glyph.unicodes.contains(&ch.unicode) {
                 glyph.unicodes.push(ch.unicode);
             }
             continue;
         }
-        taken.push(name);
         let outline = font.outline_units(code)?.ok_or(Error::NoGlyph { code })?;
+        let index = glyphs.len();
         glyphs.push(Glyph {
             name: name.into(),
             unicodes: vec![ch.unicode],
             path: outline.at(EM, font.units_per_em()),
         });
+        taken.insert(name, index);
     }
     Ok(glyphs)
 }
